@@ -145,6 +145,255 @@ static void __itt_report_error(int code, ...)
     (void)code;
 }
 
+// Hash index over the collector lists (FNV-1a, open addressing, linear probing).
+// The index only points at list nodes; the lists stay the source of truth.
+
+enum
+{
+    REF_INDEX_DOMAIN,
+    REF_INDEX_STRING,
+    REF_INDEX_COUNTER,
+    REF_INDEX_HISTOGRAM
+};
+
+#define REF_INDEX_MIN_CAPACITY 64
+
+typedef struct ref_index_key
+{
+    const char* name;
+    const char* domain; // counter domain name, may be NULL
+    const void* object; // histogram domain
+    int         type;   // counter type
+} ref_index_key;
+
+typedef struct ref_index_entry
+{
+    void*    node;
+    uint32_t hash;
+} ref_index_entry;
+
+typedef struct ref_index
+{
+    int              kind;
+    ref_index_entry* entries;
+    size_t           capacity; // zero or a power of two
+    size_t           count;
+    void*            head;     // list head seen by the last sync
+    void*            last;     // last list node seen by the last sync
+    int              failed;   // allocation failed: linear scan until the lists are freed
+} ref_index;
+
+static ref_index g_domain_index    = { REF_INDEX_DOMAIN,    NULL, 0, 0, NULL, NULL, 0 };
+static ref_index g_string_index    = { REF_INDEX_STRING,    NULL, 0, 0, NULL, NULL, 0 };
+static ref_index g_counter_index   = { REF_INDEX_COUNTER,   NULL, 0, 0, NULL, NULL, 0 };
+static ref_index g_histogram_index = { REF_INDEX_HISTOGRAM, NULL, 0, 0, NULL, NULL, 0 };
+
+static uint32_t ref_index_hash_bytes(uint32_t hash, const void* data, size_t size)
+{
+    const unsigned char* bytes = (const unsigned char*)data;
+    for (size_t i = 0; i < size; i++)
+    {
+        hash ^= bytes[i];
+        hash *= 16777619u;
+    }
+    return hash;
+}
+
+static uint32_t ref_index_hash(const ref_index_key* key)
+{
+    uint32_t hash = 2166136261u;
+    unsigned char has_domain = (unsigned char)(key->domain != NULL);
+
+    if (key->name != NULL)
+        hash = ref_index_hash_bytes(hash, key->name, strlen(key->name));
+    hash = ref_index_hash_bytes(hash, &has_domain, sizeof(has_domain));
+    if (key->domain != NULL)
+        hash = ref_index_hash_bytes(hash, key->domain, strlen(key->domain));
+    hash = ref_index_hash_bytes(hash, &key->object, sizeof(key->object));
+    hash = ref_index_hash_bytes(hash, &key->type, sizeof(key->type));
+    return hash;
+}
+
+static size_t ref_index_slot(uint32_t hash, size_t mask)
+{
+    hash ^= hash >> 16;
+    hash *= 0x45d9f3bu;
+    hash ^= hash >> 16;
+    return (size_t)hash & mask;
+}
+
+static int ref_index_str_equal(const char* a, const char* b)
+{
+    if (a == NULL || b == NULL)
+        return a == b;
+    return !strcmp(a, b);
+}
+
+// Same match rules as the linear scans: NULL names never match, counter domains must be both NULL or equal.
+static int ref_index_key_equal(const ref_index_key* node_key, const ref_index_key* key)
+{
+    return node_key->object == key->object && node_key->type == key->type &&
+        ref_index_str_equal(node_key->name, key->name) &&
+        ref_index_str_equal(node_key->domain, key->domain);
+}
+
+// Returns 0 for nodes that the linear scan never matches.
+static int ref_index_node_key(const ref_index* ix, const void* node, ref_index_key* key)
+{
+    key->name = NULL;
+    key->domain = NULL;
+    key->object = NULL;
+    key->type = 0;
+    switch (ix->kind)
+    {
+    case REF_INDEX_DOMAIN:
+        key->name = ((const __itt_domain*)node)->nameA;
+        return key->name != NULL;
+    case REF_INDEX_STRING:
+        key->name = ((const __itt_string_handle*)node)->strA;
+        return key->name != NULL;
+    case REF_INDEX_COUNTER:
+        key->name = ((const __itt_counter_info_t*)node)->nameA;
+        key->domain = ((const __itt_counter_info_t*)node)->domainA;
+        key->type = ((const __itt_counter_info_t*)node)->type;
+        return key->name != NULL;
+    case REF_INDEX_HISTOGRAM:
+        key->name = ((const __itt_histogram*)node)->nameA;
+        key->object = ((const __itt_histogram*)node)->domain;
+        return key->object != NULL && key->name != NULL;
+    default:
+        return 0;
+    }
+}
+
+static void* ref_index_next(const ref_index* ix, const void* node)
+{
+    switch (ix->kind)
+    {
+    case REF_INDEX_DOMAIN:  return ((const __itt_domain*)node)->next;
+    case REF_INDEX_STRING:  return ((const __itt_string_handle*)node)->next;
+    case REF_INDEX_COUNTER: return ((const __itt_counter_info_t*)node)->next;
+    default:                return ((const __itt_histogram*)node)->next;
+    }
+}
+
+static void ref_index_reset(ref_index* ix)
+{
+    free(ix->entries);
+    ix->entries = NULL;
+    ix->capacity = 0;
+    ix->count = 0;
+    ix->head = NULL;
+    ix->last = NULL;
+    ix->failed = 0;
+}
+
+static int ref_index_grow(ref_index* ix)
+{
+    size_t capacity = (ix->capacity != 0) ? ix->capacity * 2 : REF_INDEX_MIN_CAPACITY;
+    ref_index_entry* entries = NULL;
+
+    if (capacity > SIZE_MAX / sizeof(ref_index_entry))
+        return 0;
+    entries = (ref_index_entry*)malloc(capacity * sizeof(ref_index_entry));
+    if (entries == NULL)
+        return 0;
+    for (size_t i = 0; i < capacity; i++)
+    {
+        entries[i].node = NULL;
+        entries[i].hash = 0;
+    }
+    for (size_t i = 0; i < ix->capacity; i++)
+    {
+        if (ix->entries[i].node == NULL)
+            continue;
+        size_t j = ref_index_slot(ix->entries[i].hash, capacity - 1);
+        while (entries[j].node != NULL)
+            j = (j + 1) & (capacity - 1);
+        entries[j] = ix->entries[i];
+    }
+    free(ix->entries);
+    ix->entries = entries;
+    ix->capacity = capacity;
+    return 1;
+}
+
+static int ref_index_insert(ref_index* ix, void* node)
+{
+    ref_index_key key, other;
+
+    if (!ref_index_node_key(ix, node, &key))
+        return 1;
+    if ((ix->count + 1) * 10 > ix->capacity * 7 && !ref_index_grow(ix))
+        return 0;
+    uint32_t hash = ref_index_hash(&key);
+    size_t mask = ix->capacity - 1;
+    size_t i;
+    for (i = ref_index_slot(hash, mask); ix->entries[i].node != NULL; i = (i + 1) & mask)
+    {
+        // The linear scan returns the first match, so a later duplicate is not indexed.
+        if (ix->entries[i].hash == hash && ref_index_node_key(ix, ix->entries[i].node, &other) &&
+            ref_index_key_equal(&other, &key))
+            return 1;
+    }
+    ix->entries[i].node = node;
+    ix->entries[i].hash = hash;
+    ix->count++;
+    return 1;
+}
+
+// Returns the first node matching the key, or NULL and the list tail in *tail.
+// Nodes appended since the last call are indexed first; a new list head means a new list.
+static void* ref_index_find(ref_index* ix, void* head, const char* name, const char* domain,
+                            const void* object, int type, void** tail)
+{
+    ref_index_key key = { name, domain, object, type };
+    ref_index_key node_key;
+    void* node = NULL;
+    void* prev = NULL;
+
+    if (!ix->failed)
+    {
+        if (head != ix->head)
+        {
+            ref_index_reset(ix);
+            ix->head = head;
+        }
+        for (node = (ix->last != NULL) ? ref_index_next(ix, ix->last) : head; node != NULL; node = ref_index_next(ix, node))
+        {
+            if (!ref_index_insert(ix, node))
+            {
+                ref_index_reset(ix);
+                ix->failed = 1;
+                break;
+            }
+            ix->last = node;
+        }
+    }
+    if (!ix->failed)
+    {
+        *tail = ix->last;
+        if (ix->capacity == 0)
+            return NULL;
+        uint32_t hash = ref_index_hash(&key);
+        size_t mask = ix->capacity - 1;
+        for (size_t i = ref_index_slot(hash, mask); ix->entries[i].node != NULL; i = (i + 1) & mask)
+        {
+            if (ix->entries[i].hash == hash && ref_index_node_key(ix, ix->entries[i].node, &node_key) &&
+                ref_index_key_equal(&node_key, &key))
+                return ix->entries[i].node;
+        }
+        return NULL;
+    }
+    for (node = head; node != NULL; prev = node, node = ref_index_next(ix, node))
+    {
+        if (ref_index_node_key(ix, node, &node_key) && ref_index_key_equal(&node_key, &key))
+            break;
+    }
+    *tail = prev;
+    return node;
+}
+
 // Initialize the collector's mutex for thread-safe access to object lists.
 // Must be called before any ITT API functions that access the lists.
 static void ref_collector_init_mutex(void)
@@ -218,6 +467,11 @@ static void ref_collector_release(void)
         h = next;
     }
     g_ref_collector_global.histogram_list = NULL;
+
+    ref_index_reset(&g_domain_index);
+    ref_index_reset(&g_string_index);
+    ref_index_reset(&g_counter_index);
+    ref_index_reset(&g_histogram_index);
 
     g_ref_collector_global.mutex_initialized = 0;
     __itt_mutex_unlock(&g_ref_collector_global.mutex);
@@ -667,10 +921,9 @@ ITT_EXTERN_C __itt_domain* ITTAPI __itt_domain_create(const char *name)
 
     __itt_mutex_lock(&g_ref_collector_global.mutex);
 
-    for (h_tail = NULL, h = g_ref_collector_global.domain_list; h != NULL; h_tail = h, h = h->next)
-    {
-        if (h->nameA != NULL && !strcmp(h->nameA, name)) break;
-    }
+    void* tail = NULL;
+    h = (__itt_domain*)ref_index_find(&g_domain_index, g_ref_collector_global.domain_list, name, NULL, NULL, 0, &tail);
+    h_tail = (__itt_domain*)tail;
 
     if (h == NULL)
     {
@@ -712,10 +965,9 @@ ITT_EXTERN_C __itt_string_handle* ITTAPI __itt_string_handle_create(const char* 
 
     __itt_mutex_lock(&g_ref_collector_global.mutex);
 
-    for (h_tail = NULL, h = g_ref_collector_global.string_list; h != NULL; h_tail = h, h = h->next)
-    {
-        if (h->strA != NULL && !strcmp(h->strA, name)) break;
-    }
+    void* tail = NULL;
+    h = (__itt_string_handle*)ref_index_find(&g_string_index, g_ref_collector_global.string_list, name, NULL, NULL, 0, &tail);
+    h_tail = (__itt_string_handle*)tail;
 
     if (h == NULL)
     {
@@ -810,12 +1062,9 @@ ITT_EXTERN_C __itt_counter ITTAPI __itt_counter_create_typed(
 
     __itt_mutex_lock(&g_ref_collector_global.mutex);
 
-    for (h_tail = NULL, h = g_ref_collector_global.counter_list; h != NULL; h_tail = h, h = h->next)
-    {
-        if (h->nameA && h->type == (int)type && !strcmp(h->nameA, name) &&
-            ((h->domainA == NULL && domain == NULL) ||
-            (h->domainA && domain && !strcmp(h->domainA, domain)))) break;
-    }
+    void* tail = NULL;
+    h = (__itt_counter_info_t*)ref_index_find(&g_counter_index, g_ref_collector_global.counter_list, name, domain, NULL, (int)type, &tail);
+    h_tail = (__itt_counter_info_t*)tail;
 
     if (h == NULL)
     {
@@ -862,10 +1111,9 @@ ITT_EXTERN_C __itt_histogram* ITTAPI __itt_histogram_create(const __itt_domain* 
 
     __itt_mutex_lock(&g_ref_collector_global.mutex);
 
-    for (h_tail = NULL, h = g_ref_collector_global.histogram_list; h != NULL; h_tail = h, h = h->next)
-    {
-        if (h->domain == domain && h->nameA && !strcmp(h->nameA, name)) break;
-    }
+    void* tail = NULL;
+    h = (__itt_histogram*)ref_index_find(&g_histogram_index, g_ref_collector_global.histogram_list, name, NULL, domain, 0, &tail);
+    h_tail = (__itt_histogram*)tail;
 
     if (h == NULL)
     {
