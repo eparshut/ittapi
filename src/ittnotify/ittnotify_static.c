@@ -156,7 +156,11 @@ static const char* ittnotify_lib_name = "libittnotify.dylib";
 static long __itt_load_acquire_long(volatile long* ptr)
 {
     long value = *ptr;
+#if (defined(_M_IX86) || defined(_M_X64)) && !defined(_M_ARM64EC)
+    _ReadWriteBarrier(); /* x86 does not reorder a load with later accesses */
+#else
     MemoryBarrier();
+#endif
     return value;
 }
 #define __itt_load_acquire(x)     __itt_load_acquire_long(&(x))
