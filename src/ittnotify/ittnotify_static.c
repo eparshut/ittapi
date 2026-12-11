@@ -114,15 +114,15 @@ static const char* ittnotify_lib_name = "libittnotify.dylib";
 #define ITT_MUTEX_INIT_AND_LOCK(p) {                                 \
     if (PTHREAD_SYMBOLS)                                             \
     {                                                                \
-        if (!p.mutex_initialized)                                    \
+        if (!__itt_load_acquire(p.mutex_initialized))                \
         {                                                            \
             if (__itt_interlocked_compare_exchange(&p.atomic_counter, 1, 0) == 0) \
             {                                                        \
                 __itt_mutex_init(&p.mutex);                          \
-                p.mutex_initialized = 1;                             \
+                __itt_store_release(p.mutex_initialized, 1);         \
             }                                                        \
             else                                                     \
-                while (!p.mutex_initialized)                         \
+                while (!__itt_load_acquire(p.mutex_initialized))     \
                     __itt_thread_yield();                            \
         }                                                            \
         __itt_mutex_lock(&p.mutex);                                  \
@@ -143,8 +143,8 @@ static const char* ittnotify_lib_name = "libittnotify.dylib";
     }                                                                \
 }
 
-/* Lock-free readers of api_initialized pair with the release store made under the mutex
- * after state and all pointers are set. Without a known primitive, readers keep locking. */
+/* Lock-free readers pair with release stores made after the published data is written
+ * (the mutex, or state and all pointers). Without a known primitive, readers keep locking. */
 #if defined(__ATOMIC_ACQUIRE)
 #define ITT_LOCK_FREE_READS 1
 #define __itt_load_acquire(x)     __atomic_load_n(&(x), __ATOMIC_ACQUIRE)
