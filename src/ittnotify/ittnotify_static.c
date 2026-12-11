@@ -350,6 +350,24 @@ static void __itt_report_error(int code, ...)
 
 static int __itt_is_collector_available_locked(void);
 
+static int __itt_is_initialized_without_collector(void)
+{
+#if ITT_LOCK_FREE_READS
+    if (__itt_load_acquire(_N_(_ittapi_global).api_initialized))
+    {
+        __itt_collection_state state = __itt_load_relaxed(_N_(_ittapi_global).state);
+        return state == __itt_collection_collector_absent || state == __itt_collection_init_fail;
+    }
+#endif /* ITT_LOCK_FREE_READS */
+    return 0;
+}
+
+/* Init is done without a collector and the pointer still targets this stub,
+ * so the locked path would return the stub default. */
+#define ITT_NO_COLLECTOR_FAST_PATH(name) \
+    (__itt_is_initialized_without_collector() && \
+     __itt_load_relaxed(ITTNOTIFY_NAME(name)) == ITT_VERSIONIZE(ITT_JOIN(_N_(name),_init)))
+
 #if ITT_PLATFORM==ITT_PLATFORM_WIN
 #if _MSC_VER
 #pragma warning(pop)
@@ -366,6 +384,10 @@ static __itt_domain* ITTAPI ITT_VERSIONIZE(ITT_JOIN(_N_(domain_createW),_init))(
         return NULL;
     }
 
+    if (ITT_NO_COLLECTOR_FAST_PATH(domain_createW))
+    {
+        return &dummy_domain;
+    }
     ITT_MUTEX_INIT_AND_LOCK(_N_(_ittapi_global));
     if (_N_(_ittapi_global).api_initialized)
     {
@@ -407,6 +429,14 @@ static __itt_domain* ITTAPI ITT_VERSIONIZE(ITT_JOIN(_N_(domain_create),_init))(c
         return NULL;
     }
 
+#if ITT_PLATFORM==ITT_PLATFORM_WIN
+    if (ITT_NO_COLLECTOR_FAST_PATH(domain_createA))
+#else
+    if (ITT_NO_COLLECTOR_FAST_PATH(domain_create))
+#endif
+    {
+        return &dummy_domain;
+    }
     ITT_MUTEX_INIT_AND_LOCK(_N_(_ittapi_global));
     if (_N_(_ittapi_global).api_initialized)
     {
@@ -490,6 +520,10 @@ static __itt_string_handle* ITTAPI ITT_VERSIONIZE(ITT_JOIN(_N_(string_handle_cre
         return NULL;
     }
 
+    if (ITT_NO_COLLECTOR_FAST_PATH(string_handle_createW))
+    {
+        return NULL;
+    }
     ITT_MUTEX_INIT_AND_LOCK(_N_(_ittapi_global));
     if (_N_(_ittapi_global).api_initialized)
     {
@@ -531,6 +565,14 @@ static __itt_string_handle* ITTAPI ITT_VERSIONIZE(ITT_JOIN(_N_(string_handle_cre
         return NULL;
     }
 
+#if ITT_PLATFORM==ITT_PLATFORM_WIN
+    if (ITT_NO_COLLECTOR_FAST_PATH(string_handle_createA))
+#else
+    if (ITT_NO_COLLECTOR_FAST_PATH(string_handle_create))
+#endif
+    {
+        return NULL;
+    }
     ITT_MUTEX_INIT_AND_LOCK(_N_(_ittapi_global));
     if (_N_(_ittapi_global).api_initialized)
     {
@@ -583,6 +625,10 @@ static __itt_counter ITTAPI ITT_VERSIONIZE(ITT_JOIN(_N_(counter_createW),_init))
         return NULL;
     }
 
+    if (ITT_NO_COLLECTOR_FAST_PATH(counter_createW))
+    {
+        return NULL;
+    }
     ITT_MUTEX_INIT_AND_LOCK(_N_(_ittapi_global));
     if (_N_(_ittapi_global).api_initialized)
     {
@@ -627,6 +673,14 @@ static __itt_counter ITTAPI ITT_VERSIONIZE(ITT_JOIN(_N_(counter_create),_init))(
         return NULL;
     }
 
+#if ITT_PLATFORM==ITT_PLATFORM_WIN
+    if (ITT_NO_COLLECTOR_FAST_PATH(counter_createA))
+#else
+    if (ITT_NO_COLLECTOR_FAST_PATH(counter_create))
+#endif
+    {
+        return NULL;
+    }
     ITT_MUTEX_INIT_AND_LOCK(_N_(_ittapi_global));
     if (_N_(_ittapi_global).api_initialized)
     {
@@ -679,6 +733,10 @@ static __itt_counter ITTAPI ITT_VERSIONIZE(ITT_JOIN(_N_(counter_create_typedW),_
         return NULL;
     }
 
+    if (ITT_NO_COLLECTOR_FAST_PATH(counter_create_typedW))
+    {
+        return NULL;
+    }
     ITT_MUTEX_INIT_AND_LOCK(_N_(_ittapi_global));
     if (_N_(_ittapi_global).api_initialized)
     {
@@ -722,6 +780,14 @@ static __itt_counter ITTAPI ITT_VERSIONIZE(ITT_JOIN(_N_(counter_create_typed),_i
         return NULL;
     }
 
+#if ITT_PLATFORM==ITT_PLATFORM_WIN
+    if (ITT_NO_COLLECTOR_FAST_PATH(counter_create_typedA))
+#else
+    if (ITT_NO_COLLECTOR_FAST_PATH(counter_create_typed))
+#endif
+    {
+        return NULL;
+    }
     ITT_MUTEX_INIT_AND_LOCK(_N_(_ittapi_global));
     if (_N_(_ittapi_global).api_initialized)
     {
@@ -774,6 +840,10 @@ static __itt_histogram* ITTAPI ITT_VERSIONIZE(ITT_JOIN(_N_(histogram_createW),_i
         return NULL;
     }
 
+    if (ITT_NO_COLLECTOR_FAST_PATH(histogram_createW))
+    {
+        return NULL;
+    }
     ITT_MUTEX_INIT_AND_LOCK(_N_(_ittapi_global));
     if (_N_(_ittapi_global).api_initialized)
     {
@@ -816,6 +886,14 @@ static __itt_histogram* ITTAPI ITT_VERSIONIZE(ITT_JOIN(_N_(histogram_create),_in
         return NULL;
     }
 
+#if ITT_PLATFORM==ITT_PLATFORM_WIN
+    if (ITT_NO_COLLECTOR_FAST_PATH(histogram_createA))
+#else
+    if (ITT_NO_COLLECTOR_FAST_PATH(histogram_create))
+#endif
+    {
+        return NULL;
+    }
     ITT_MUTEX_INIT_AND_LOCK(_N_(_ittapi_global));
     if (_N_(_ittapi_global).api_initialized)
     {
@@ -868,6 +946,10 @@ static __itt_counter ITTAPI ITT_VERSIONIZE(ITT_JOIN(_N_(counter_createW_v3),_ini
         return NULL;
     }
 
+    if (ITT_NO_COLLECTOR_FAST_PATH(counter_createW_v3))
+    {
+        return NULL;
+    }
     ITT_MUTEX_INIT_AND_LOCK(_N_(_ittapi_global));
     if (_N_(_ittapi_global).api_initialized)
     {
@@ -911,6 +993,14 @@ static __itt_counter ITTAPI ITT_VERSIONIZE(ITT_JOIN(_N_(counter_create_v3),_init
         return NULL;
     }
 
+#if ITT_PLATFORM==ITT_PLATFORM_WIN
+    if (ITT_NO_COLLECTOR_FAST_PATH(counter_createA_v3))
+#else
+    if (ITT_NO_COLLECTOR_FAST_PATH(counter_create_v3))
+#endif
+    {
+        return NULL;
+    }
     ITT_MUTEX_INIT_AND_LOCK(_N_(_ittapi_global));
     if (_N_(_ittapi_global).api_initialized)
     {
@@ -962,6 +1052,10 @@ static void ITTAPI ITT_VERSIONIZE(ITT_JOIN(_N_(bind_context_metadata_to_counter)
         return;
     }
 
+    if (ITT_NO_COLLECTOR_FAST_PATH(bind_context_metadata_to_counter))
+    {
+        return;
+    }
     ITT_MUTEX_INIT_AND_LOCK(_N_(_ittapi_global));
     if (_N_(_ittapi_global).api_initialized)
     {
@@ -1352,7 +1446,7 @@ static void __itt_nullify_all_pointers(void)
     int i;
     /* Nulify all pointers except domain_create, string_handle_create  and counter_create */
     for (i = 0; _N_(_ittapi_global).api_list_ptr[i].name != NULL; i++)
-        *_N_(_ittapi_global).api_list_ptr[i].func_ptr = _N_(_ittapi_global).api_list_ptr[i].null_func;
+        __itt_store_relaxed(*_N_(_ittapi_global).api_list_ptr[i].func_ptr, _N_(_ittapi_global).api_list_ptr[i].null_func);
 }
 
 /* !!! this function should be called under mutex lock !!! */
