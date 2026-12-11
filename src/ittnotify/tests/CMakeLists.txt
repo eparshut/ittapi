@@ -18,8 +18,11 @@ target_include_directories(itt_static_part_test PRIVATE ${PROJECT_SOURCE_DIR}/sr
 target_link_libraries(itt_static_part_test PRIVATE ittnotify Threads::Threads ${CMAKE_DL_LIBS})
 add_dependencies(itt_static_part_test itt_static_test_collector)
 
-foreach(mode no_collector missing_lib first_call_race fini_race)
+foreach(mode no_collector missing_lib first_call_race fini_race fast_path)
     add_test(NAME static_part_${mode} COMMAND itt_static_part_test ${mode})
 endforeach()
 add_test(NAME static_part_collector
          COMMAND itt_static_part_test collector $<TARGET_FILE:itt_static_test_collector>)
+set_tests_properties(static_part_no_collector static_part_missing_lib static_part_first_call_race
+                     static_part_fini_race static_part_fast_path static_part_collector
+                     PROPERTIES TIMEOUT 120)

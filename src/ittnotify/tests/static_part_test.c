@@ -5,7 +5,8 @@
 
 /* VASP-35534: return values of the static part create stubs and of
  * __itt_get_collection_state() in every initialization state, including
- * concurrent first calls and calls racing with __itt_fini_ittlib(). */
+ * concurrent first calls, calls racing with __itt_fini_ittlib() and the
+ * lock-free no-collector paths. */
 
 #define INTEL_ITTNOTIFY_API_PRIVATE
 #include "ittnotify.h"
@@ -14,6 +15,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if ITT_PLATFORM!=ITT_PLATFORM_WIN
+#include <sched.h>
+#include <unistd.h>
+#endif
 
 #if ITT_PLATFORM==ITT_PLATFORM_WIN
 #define MISSING_LIB "C:\\nonexistent_ittapi_dir\\libittnotify_missing.dll"
@@ -54,6 +59,23 @@ static void set_env(const char* name, const char* value)
 #endif
 }
 
+/* Group variables (including the legacy aliases) would make init try to load a library. */
+static void clear_group_env(void)
+{
+    set_env(GROUPS_ENV, NULL);
+    set_env("KMP_FOR_TPROFILE", NULL);
+    set_env("KMP_FOR_TCHECK", NULL);
+}
+
+static void test_yield(void)
+{
+#if ITT_PLATFORM==ITT_PLATFORM_WIN
+    SwitchToThread();
+#else
+    sched_yield();
+#endif
+}
+
 /* The static dummy domain is zero-filled and shared by all names. */
 static int is_dummy_domain(const __itt_domain* d)
 {
@@ -90,6 +112,14 @@ static void check_initialized_defaults(void)
     metadata.value = &value;
     __itt_bind_context_metadata_to_counter((__itt_counter)&value, 1, &metadata);
     CHECK(G.counter_metadata_list == metadata_list);
+#if ITT_PLATFORM==ITT_PLATFORM_WIN
+    CHECK(d == (__itt_domain_createW(L"test.domain")));
+    CHECK((__itt_string_handle_createW(L"test.string")) == NULL);
+    CHECK((__itt_counter_createW(L"test.counter", L"test.domain")) == NULL);
+    CHECK((__itt_counter_create_typedW(L"test.counter", L"test.domain", __itt_metadata_u64)) == NULL);
+    CHECK((__itt_histogram_createW(d, L"test.histogram", __itt_metadata_u64, __itt_metadata_u64)) == NULL);
+    CHECK((__itt_counter_createW_v3(d, L"test.counter", __itt_metadata_u64)) == NULL);
+#endif
     check_null_args();
 }
 
@@ -110,7 +140,7 @@ static void check_uninitialized_no_collector(void)
 static int test_no_collector(void)
 {
     set_env(LIB_ENV, NULL);
-    set_env(GROUPS_ENV, NULL);
+    clear_group_env();
 
     CHECK(G.state == __itt_collection_uninitialized);
     check_uninitialized_no_collector();
@@ -140,7 +170,7 @@ static int test_missing_lib(void)
     __itt_string_handle* s;
 
     set_env(LIB_ENV, MISSING_LIB);
-    set_env(GROUPS_ENV, NULL);
+    clear_group_env();
 
     /* Before init the library is assumed to exist, so handles are kept in the lists. */
     d = (__itt_domain_create("test.pre"));
@@ -174,7 +204,7 @@ static int test_collector(const char* path)
     test_collector_name_t* string_name;
 
     set_env(LIB_ENV, path);
-    set_env(GROUPS_ENV, NULL);
+    clear_group_env();
 
     d = (__itt_domain_create("test.pre"));
     CHECK(d != NULL && strcmp(d->nameA, "test.pre") == 0);
@@ -260,7 +290,7 @@ static void* caller_thread(void* arg)
     int idx = (int)(size_t)arg;
     int i;
     while (!load_flag(&start_flag))
-        ;
+        test_yield();
     for (i = 0; i < 2000 || (load_flag(&stop_flag) == 0 && i < 2000000); i++)
         caller_iteration(idx);
     return 0;
@@ -275,7 +305,7 @@ static void* fini_thread(void* arg)
     int i;
     (void)arg;
     while (!load_flag(&start_flag))
-        ;
+        test_yield();
     for (i = 0; i < 2000; i++)
     {
         __itt_fini_ittlib();
@@ -328,7 +358,7 @@ static int test_threads(int with_fini)
     int started;
 
     set_env(LIB_ENV, NULL);
-    set_env(GROUPS_ENV, NULL);
+    clear_group_env();
     if (with_fini)
         CHECK((__itt_get_collection_state()) == __itt_collection_collector_absent);
     else
@@ -342,6 +372,64 @@ static int test_threads(int with_fini)
         CHECK(thread_failures[i] == 0);
     CHECK((__itt_get_collection_state()) == __itt_collection_collector_absent);
     check_initialized_defaults();
+    return failures;
+}
+
+static volatile long fast_path_done = 0;
+
+#if ITT_PLATFORM==ITT_PLATFORM_WIN
+static DWORD WINAPI fast_path_thread(LPVOID arg)
+#else
+static void* fast_path_thread(void* arg)
+#endif
+{
+    (void)arg;
+    caller_iteration(0);
+    store_flag(&fast_path_done, 1);
+    return 0;
+}
+
+/* After init without a collector, create stubs and __itt_get_collection_state()
+ * must not take the global mutex: they complete while another thread holds it. */
+static int test_fast_path(void)
+{
+    thread_t thread;
+    int i;
+
+    set_env(LIB_ENV, NULL);
+    clear_group_env();
+    CHECK((__itt_get_collection_state()) == __itt_collection_collector_absent);
+
+    __itt_mutex_lock(&G.mutex);
+#if ITT_PLATFORM==ITT_PLATFORM_WIN
+    thread = CreateThread(NULL, 0, fast_path_thread, NULL, 0, NULL);
+    if (thread == NULL)
+#else
+    if (pthread_create(&thread, NULL, fast_path_thread, NULL) != 0)
+#endif
+    {
+        __itt_mutex_unlock(&G.mutex);
+        CHECK(!"cannot create thread");
+        return failures;
+    }
+    /* wait up to about 10 seconds */
+    for (i = 0; i < 1000 && !load_flag(&fast_path_done); i++)
+    {
+#if ITT_PLATFORM==ITT_PLATFORM_WIN
+        Sleep(10);
+#else
+        usleep(10000);
+#endif
+    }
+    CHECK(load_flag(&fast_path_done) == 1);
+    __itt_mutex_unlock(&G.mutex);
+#if ITT_PLATFORM==ITT_PLATFORM_WIN
+    WaitForSingleObject(thread, INFINITE);
+    CloseHandle(thread);
+#else
+    pthread_join(thread, NULL);
+#endif
+    CHECK(thread_failures[0] == 0);
     return failures;
 }
 
@@ -360,9 +448,11 @@ int main(int argc, char** argv)
         rc = test_threads(0);
     else if (strcmp(mode, "fini_race") == 0)
         rc = test_threads(1);
+    else if (strcmp(mode, "fast_path") == 0)
+        rc = test_fast_path();
     else
     {
-        fprintf(stderr, "usage: %s no_collector|missing_lib|collector <lib>|first_call_race|fini_race\n", argv[0]);
+        fprintf(stderr, "usage: %s no_collector|missing_lib|collector <lib>|first_call_race|fini_race|fast_path\n", argv[0]);
         return 2;
     }
     printf("%s: %s\n", mode, rc == 0 ? "PASSED" : "FAILED");
