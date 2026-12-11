@@ -143,6 +143,34 @@ static const char* ittnotify_lib_name = "libittnotify.dylib";
     }                                                                \
 }
 
+/* Lock-free readers of api_initialized pair with the release store made under the mutex
+ * after state and all pointers are set. Without a known primitive, readers keep locking. */
+#if defined(__ATOMIC_ACQUIRE)
+#define ITT_LOCK_FREE_READS 1
+#define __itt_load_acquire(x)     __atomic_load_n(&(x), __ATOMIC_ACQUIRE)
+#define __itt_load_relaxed(x)     __atomic_load_n(&(x), __ATOMIC_RELAXED)
+#define __itt_store_release(x, v) __atomic_store_n(&(x), (v), __ATOMIC_RELEASE)
+#define __itt_store_relaxed(x, v) __atomic_store_n(&(x), (v), __ATOMIC_RELAXED)
+#elif ITT_PLATFORM==ITT_PLATFORM_WIN && defined(_MSC_VER)
+#define ITT_LOCK_FREE_READS 1
+static long __itt_load_acquire_long(volatile long* ptr)
+{
+    long value = *ptr;
+    MemoryBarrier();
+    return value;
+}
+#define __itt_load_acquire(x)     __itt_load_acquire_long(&(x))
+#define __itt_load_relaxed(x)     (x)
+#define __itt_store_release(x, v) ((void)InterlockedExchange(&(x), (v)))
+#define __itt_store_relaxed(x, v) ((x) = (v))
+#else
+#define ITT_LOCK_FREE_READS 0
+#define __itt_load_acquire(x)     (x)
+#define __itt_load_relaxed(x)     (x)
+#define __itt_store_release(x, v) ((x) = (v))
+#define __itt_store_relaxed(x, v) ((x) = (v))
+#endif
+
 #define ITT_MODULE_OBJECT_VERSION 1
 
 typedef int (__itt_init_ittlib_t)(const char*, __itt_group_id);
@@ -1351,7 +1379,7 @@ ITT_EXTERN_C void _N_(fini_ittlib)(void)
     __itt_api_fini_t* __itt_api_fini_ptr = NULL;
     static volatile TIDT current_thread = 0;
 
-    if (_N_(_ittapi_global).api_initialized)
+    if (__itt_load_acquire(_N_(_ittapi_global).api_initialized))
     {
         ITT_MUTEX_INIT_AND_LOCK(_N_(_ittapi_global));
         if (_N_(_ittapi_global).api_initialized)
@@ -1375,7 +1403,7 @@ ITT_EXTERN_C void _N_(fini_ittlib)(void)
   *                 __itt_unload_lib(_N_(_ittapi_global).lib);
   *             _N_(_ittapi_global).lib = NULL;
   */
-                _N_(_ittapi_global).api_initialized = 0;
+                __itt_store_release(_N_(_ittapi_global).api_initialized, 0);
                 current_thread = 0;
             }
         }
@@ -1463,7 +1491,7 @@ ITT_EXTERN_C int _N_(init_ittlib)(const char* lib_name, __itt_group_id init_grou
 #endif /* ITT_COMPLETE_GROUP */
     static volatile TIDT current_thread = 0;
 
-    if (!_N_(_ittapi_global).api_initialized)
+    if (!__itt_load_acquire(_N_(_ittapi_global).api_initialized))
     {
 #ifndef ITT_SIMPLE_INIT
         ITT_MUTEX_INIT_AND_LOCK(_N_(_ittapi_global));
@@ -1485,7 +1513,7 @@ ITT_EXTERN_C int _N_(init_ittlib)(const char* lib_name, __itt_group_id init_grou
 
                     if (_N_(_ittapi_global).lib != NULL)
                     {
-                        _N_(_ittapi_global).state = __itt_collection_init_successful;
+                        __itt_store_relaxed(_N_(_ittapi_global).state, __itt_collection_init_successful);
                         __itt_api_init_t* __itt_api_init_ptr;
                         int lib_version = __itt_lib_version(_N_(_ittapi_global).lib);
 
@@ -1546,7 +1574,7 @@ ITT_EXTERN_C int _N_(init_ittlib)(const char* lib_name, __itt_group_id init_grou
                     }
                     else
                     {
-                        _N_(_ittapi_global).state = __itt_collection_init_fail;
+                        __itt_store_relaxed(_N_(_ittapi_global).state, __itt_collection_init_fail);
                         __itt_free_allocated_resources();
                         __itt_nullify_all_pointers();
 
@@ -1561,10 +1589,10 @@ ITT_EXTERN_C int _N_(init_ittlib)(const char* lib_name, __itt_group_id init_grou
                 }
                 else
                 {
-                    _N_(_ittapi_global).state = __itt_collection_collector_absent;
+                    __itt_store_relaxed(_N_(_ittapi_global).state, __itt_collection_collector_absent);
                     __itt_nullify_all_pointers();
                 }
-                _N_(_ittapi_global).api_initialized = 1;
+                __itt_store_release(_N_(_ittapi_global).api_initialized, 1);
                 current_thread = 0;
                 /* !!! Just to avoid unused code elimination !!! */
                 if (__itt_fini_ittlib_ptr == _N_(fini_ittlib)) current_thread = 0;
@@ -1644,12 +1672,19 @@ ITT_EXTERN_C void _N_(mark_pt_region_end)(__itt_pt_region region)
 
 ITT_EXTERN_C __itt_collection_state (_N_(get_collection_state))(void)
 {
+    __itt_collection_state state;
+
+    /* init_ittlib sets state before it publishes api_initialized */
+    if (ITT_LOCK_FREE_READS && __itt_load_acquire(_N_(_ittapi_global).api_initialized))
+    {
+        return __itt_load_relaxed(_N_(_ittapi_global).state);
+    }
     ITT_MUTEX_INIT_AND_LOCK(_N_(_ittapi_global));
     if (!_N_(_ittapi_global).api_initialized && _N_(_ittapi_global).thread_list == NULL)
     {
         __itt_init_ittlib_name(NULL, __itt_group_all);
     }
-    __itt_collection_state state = _N_(_ittapi_global).state;
+    state = _N_(_ittapi_global).state;
     if (PTHREAD_SYMBOLS) __itt_mutex_unlock(&_N_(_ittapi_global).mutex);
     return state;
 }
