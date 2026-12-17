@@ -352,7 +352,7 @@ static void __itt_report_error(int code, ...)
     va_end(args);
 }
 
-static int __itt_is_collector_available_locked(void);
+static int __itt_is_collector_available(void);
 
 static int __itt_is_initialized_without_collector(void)
 {
@@ -406,7 +406,7 @@ static __itt_domain* ITTAPI ITT_VERSIONIZE(ITT_JOIN(_N_(domain_createW),_init))(
             return &dummy_domain;
         }
     }
-    if (__itt_is_collector_available_locked())
+    if (__itt_is_collector_available())
     {
         for (h_tail = NULL, h = _N_(_ittapi_global).domain_list; h != NULL; h_tail = h, h = h->next)
         {
@@ -467,7 +467,7 @@ static __itt_domain* ITTAPI ITT_VERSIONIZE(ITT_JOIN(_N_(domain_create),_init))(c
             return &dummy_domain;
         }
     }
-    if (__itt_is_collector_available_locked())
+    if (__itt_is_collector_available())
     {
         for (h_tail = NULL, h = _N_(_ittapi_global).domain_list; h != NULL; h_tail = h, h = h->next)
         {
@@ -542,7 +542,7 @@ static __itt_string_handle* ITTAPI ITT_VERSIONIZE(ITT_JOIN(_N_(string_handle_cre
             return NULL;
         }
     }
-    if (__itt_is_collector_available_locked())
+    if (__itt_is_collector_available())
     {
         for (h_tail = NULL, h = _N_(_ittapi_global).string_list; h != NULL; h_tail = h, h = h->next)
         {
@@ -603,7 +603,7 @@ static __itt_string_handle* ITTAPI ITT_VERSIONIZE(ITT_JOIN(_N_(string_handle_cre
             return NULL;
         }
     }
-    if (__itt_is_collector_available_locked())
+    if (__itt_is_collector_available())
     {
         for (h_tail = NULL, h = _N_(_ittapi_global).string_list; h != NULL; h_tail = h, h = h->next)
         {
@@ -647,7 +647,7 @@ static __itt_counter ITTAPI ITT_VERSIONIZE(ITT_JOIN(_N_(counter_createW),_init))
             return NULL;
         }
     }
-    if (__itt_is_collector_available_locked())
+    if (__itt_is_collector_available())
     {
         for (h_tail = NULL, h = _N_(_ittapi_global).counter_list; h != NULL; h_tail = h, h = h->next)
         {
@@ -711,7 +711,7 @@ static __itt_counter ITTAPI ITT_VERSIONIZE(ITT_JOIN(_N_(counter_create),_init))(
             return NULL;
         }
     }
-    if (__itt_is_collector_available_locked())
+    if (__itt_is_collector_available())
     {
         for (h_tail = NULL, h = _N_(_ittapi_global).counter_list; h != NULL; h_tail = h, h = h->next)
         {
@@ -755,7 +755,7 @@ static __itt_counter ITTAPI ITT_VERSIONIZE(ITT_JOIN(_N_(counter_create_typedW),_
             return NULL;
         }
     }
-    if (__itt_is_collector_available_locked())
+    if (__itt_is_collector_available())
     {
         for (h_tail = NULL, h = _N_(_ittapi_global).counter_list; h != NULL; h_tail = h, h = h->next)
         {
@@ -818,7 +818,7 @@ static __itt_counter ITTAPI ITT_VERSIONIZE(ITT_JOIN(_N_(counter_create_typed),_i
             return NULL;
         }
     }
-    if (__itt_is_collector_available_locked())
+    if (__itt_is_collector_available())
     {
         for (h_tail = NULL, h = _N_(_ittapi_global).counter_list; h != NULL; h_tail = h, h = h->next)
         {
@@ -862,7 +862,7 @@ static __itt_histogram* ITTAPI ITT_VERSIONIZE(ITT_JOIN(_N_(histogram_createW),_i
             return NULL;
         }
     }
-    if (__itt_is_collector_available_locked())
+    if (__itt_is_collector_available())
     {
         for (h_tail = NULL, h = _N_(_ittapi_global).histogram_list; h != NULL; h_tail = h, h = h->next)
         {
@@ -924,7 +924,7 @@ static __itt_histogram* ITTAPI ITT_VERSIONIZE(ITT_JOIN(_N_(histogram_create),_in
             return NULL;
         }
     }
-    if (__itt_is_collector_available_locked())
+    if (__itt_is_collector_available())
     {
         for (h_tail = NULL, h = _N_(_ittapi_global).histogram_list; h != NULL; h_tail = h, h = h->next)
         {
@@ -968,7 +968,7 @@ static __itt_counter ITTAPI ITT_VERSIONIZE(ITT_JOIN(_N_(counter_createW_v3),_ini
             return NULL;
         }
     }
-    if (__itt_is_collector_available_locked())
+    if (__itt_is_collector_available())
     {
         for (h_tail = NULL, h = _N_(_ittapi_global).counter_list; h != NULL; h_tail = h, h = h->next)
         {
@@ -1031,7 +1031,7 @@ static __itt_counter ITTAPI ITT_VERSIONIZE(ITT_JOIN(_N_(counter_create_v3),_init
             return NULL;
         }
     }
-    if (__itt_is_collector_available_locked())
+    if (__itt_is_collector_available())
     {
         for (h_tail = NULL, h = _N_(_ittapi_global).counter_list; h != NULL; h_tail = h, h = h->next)
         {
@@ -1079,7 +1079,7 @@ static void ITTAPI ITT_VERSIONIZE(ITT_JOIN(_N_(bind_context_metadata_to_counter)
             return;
         }
     }
-    if (__itt_is_collector_available_locked())
+    if (__itt_is_collector_available())
     {
         size_t item;
         char* str_valueA = NULL;
@@ -1464,7 +1464,7 @@ static void __itt_nullify_all_pointers(void)
 }
 
 /* !!! this function should be called under mutex lock !!! */
-static int __itt_is_collector_available_locked(void)
+static int __itt_is_collector_available(void)
 {
     if (_N_(_ittapi_global).state == __itt_collection_uninitialized)
     {
