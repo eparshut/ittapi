@@ -30,44 +30,6 @@ static const char api_version[] = API_VERSION "\0\n@(#) $Revision$\n";
 
 #define _N_(n) ITT_JOIN(INTEL_ITTNOTIFY_PREFIX,n)
 
-#ifndef HAS_CPP_ATTR
-#if defined(__cplusplus) && defined(__has_cpp_attribute)
-#define HAS_CPP_ATTR(X) __has_cpp_attribute(X)
-#else
-#define HAS_CPP_ATTR(X) 0
-#endif
-#endif
-
-#ifndef HAS_C_ATTR
-#if defined(__STDC__) && defined(__has_c_attribute)
-#define HAS_C_ATTR(X) __has_c_attribute(X)
-#else
-#define HAS_C_ATTR(X) 0
-#endif
-#endif
-
-#ifndef HAS_GNU_ATTR
-#if defined(__has_attribute)
-#define HAS_GNU_ATTR(X) __has_attribute(X)
-#else
-#define HAS_GNU_ATTR(X) 0
-#endif
-#endif
-
-#ifndef ITT_ATTRIBUTE_FALLTHROUGH
-#if (HAS_CPP_ATTR(fallthrough) || HAS_C_ATTR(fallthrough)) && ((defined(__cplusplus) && __cplusplus >= 201703L) || (defined(_MSVC_LANG) && _MSVC_LANG >= 201703L))
-#define ITT_ATTRIBUTE_FALLTHROUGH [[fallthrough]]
-#elif HAS_CPP_ATTR(gnu::fallthrough)
-#define ITT_ATTRIBUTE_FALLTHROUGH [[gnu::fallthrough]]
-#elif HAS_CPP_ATTR(clang::fallthrough)
-#define ITT_ATTRIBUTE_FALLTHROUGH [[clang::fallthrough]]
-#elif HAS_GNU_ATTR(fallthrough) && !defined(__INTEL_COMPILER)
-#define ITT_ATTRIBUTE_FALLTHROUGH __attribute__((fallthrough))
-#else
-#define ITT_ATTRIBUTE_FALLTHROUGH
-#endif
-#endif
-
 #if ITT_OS==ITT_OS_WIN
 static const char* ittnotify_lib_name = "libittnotify.dll";
 #elif ITT_OS==ITT_OS_LINUX || ITT_OS==ITT_OS_FREEBSD || ITT_OS==ITT_OS_OPENBSD
@@ -1434,17 +1396,6 @@ static __itt_group_id __itt_get_groups(void)
 
 #undef __itt_min
 
-static int __itt_lib_version(lib_t lib)
-{
-    if (lib == NULL)
-        return 0;
-    if (__itt_get_proc(lib, "__itt_api_init"))
-        return 2;
-    if (__itt_get_proc(lib, "__itt_api_version"))
-        return 1;
-    return 0;
-}
-
 /* It's not used right now! Comment it out to avoid warnings.
 static void __itt_reinit_all_pointers(void)
 {
@@ -1594,9 +1545,6 @@ ITT_EXTERN_C int _N_(init_ittlib)(const char* lib_name, __itt_group_id init_grou
 {
     int i;
     __itt_group_id groups;
-#ifdef ITT_COMPLETE_GROUP
-    __itt_group_id zero_group = __itt_group_none;
-#endif /* ITT_COMPLETE_GROUP */
     static volatile TIDT current_thread = 0;
 
     if (!__itt_load_acquire(_N_(_ittapi_global).api_initialized))
@@ -1621,63 +1569,19 @@ ITT_EXTERN_C int _N_(init_ittlib)(const char* lib_name, __itt_group_id init_grou
 
                     if (_N_(_ittapi_global).lib != NULL)
                     {
-                        __itt_store_relaxed(_N_(_ittapi_global).state, __itt_collection_init_successful);
-                        __itt_api_init_t* __itt_api_init_ptr;
-                        int lib_version = __itt_lib_version(_N_(_ittapi_global).lib);
+                        __itt_api_init_t* __itt_api_init_ptr = (__itt_api_init_t*)(size_t)__itt_get_proc(_N_(_ittapi_global).lib, "__itt_api_init");
 
-                        switch (lib_version)
+                        if (__itt_api_init_ptr)
                         {
-                        case 0:
-                            groups = __itt_group_legacy;
-                            ITT_ATTRIBUTE_FALLTHROUGH;
-                        case 1:
-                            /* Fill all pointers from dynamic library */
-                            for (i = 0; _N_(_ittapi_global).api_list_ptr[i].name != NULL; i++)
-                            {
-                                if (_N_(_ittapi_global).api_list_ptr[i].group & groups & init_groups)
-                                {
-                                    *_N_(_ittapi_global).api_list_ptr[i].func_ptr = (void*)__itt_get_proc(_N_(_ittapi_global).lib, _N_(_ittapi_global).api_list_ptr[i].name);
-                                    if (*_N_(_ittapi_global).api_list_ptr[i].func_ptr == NULL)
-                                    {
-                                        /* Restore pointers for function with static implementation */
-                                        *_N_(_ittapi_global).api_list_ptr[i].func_ptr = _N_(_ittapi_global).api_list_ptr[i].null_func;
-                                        __itt_report_error(__itt_error_no_symbol, lib_name, _N_(_ittapi_global).api_list_ptr[i].name);
-#ifdef ITT_COMPLETE_GROUP
-                                        zero_group = (__itt_group_id)(zero_group | _N_(_ittapi_global).api_list_ptr[i].group);
-#endif /* ITT_COMPLETE_GROUP */
-                                    }
-                                }
-                                else
-                                    *_N_(_ittapi_global).api_list_ptr[i].func_ptr = _N_(_ittapi_global).api_list_ptr[i].null_func;
-                            }
-
-                            if (groups == __itt_group_legacy)
-                            {
-                                /* Compatibility with legacy tools */
-                                ITTNOTIFY_NAME(thread_ignore)  = ITTNOTIFY_NAME(thr_ignore);
-#if ITT_PLATFORM==ITT_PLATFORM_WIN
-                                ITTNOTIFY_NAME(sync_createA)   = ITTNOTIFY_NAME(sync_set_nameA);
-                                ITTNOTIFY_NAME(sync_createW)   = ITTNOTIFY_NAME(sync_set_nameW);
-#else  /* ITT_PLATFORM!=ITT_PLATFORM_WIN */
-                                ITTNOTIFY_NAME(sync_create)    = ITTNOTIFY_NAME(sync_set_name);
-#endif /* ITT_PLATFORM==ITT_PLATFORM_WIN */
-                                ITTNOTIFY_NAME(sync_prepare)   = ITTNOTIFY_NAME(notify_sync_prepare);
-                                ITTNOTIFY_NAME(sync_cancel)    = ITTNOTIFY_NAME(notify_sync_cancel);
-                                ITTNOTIFY_NAME(sync_acquired)  = ITTNOTIFY_NAME(notify_sync_acquired);
-                                ITTNOTIFY_NAME(sync_releasing) = ITTNOTIFY_NAME(notify_sync_releasing);
-                            }
-
-#ifdef ITT_COMPLETE_GROUP
-                            for (i = 0; _N_(_ittapi_global).api_list_ptr[i].name != NULL; i++)
-                                if (_N_(_ittapi_global).api_list_ptr[i].group & zero_group)
-                                    *_N_(_ittapi_global).api_list_ptr[i].func_ptr = _N_(_ittapi_global).api_list_ptr[i].null_func;
-#endif /* ITT_COMPLETE_GROUP */
-                            break;
-                        case 2:
-                            __itt_api_init_ptr = (__itt_api_init_t*)(size_t)__itt_get_proc(_N_(_ittapi_global).lib, "__itt_api_init");
-                            if (__itt_api_init_ptr)
-                                __itt_api_init_ptr(&_N_(_ittapi_global), init_groups);
-                            break;
+                            __itt_store_relaxed(_N_(_ittapi_global).state, __itt_collection_init_successful);
+                            __itt_api_init_ptr(&_N_(_ittapi_global), init_groups);
+                        }
+                        else
+                        {
+                            /* Libraries without __itt_api_init are not supported */
+                            __itt_store_relaxed(_N_(_ittapi_global).state, __itt_collection_init_fail);
+                            __itt_nullify_all_pointers();
+                            __itt_report_error(__itt_error_no_symbol, (lib_name == NULL) ? ittnotify_lib_name : lib_name, "__itt_api_init");
                         }
                     }
                     else
