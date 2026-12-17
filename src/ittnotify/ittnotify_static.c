@@ -1588,7 +1588,7 @@ ITT_EXTERN_C int _N_(init_ittlib)(const char* lib_name, __itt_group_id init_grou
                         }
                         else
                         {
-                            /* Libraries without __itt_api_init are not supported */
+                            /* Libraries without __itt_api_init are not supported. The library stays loaded. */
                             __itt_store_relaxed(_N_(_ittapi_global).state, __itt_collection_init_fail);
                             __itt_nullify_all_pointers();
                             __itt_report_error(__itt_error_no_symbol, (lib_name == NULL) ? ittnotify_lib_name : lib_name, "__itt_api_init");
@@ -1600,7 +1600,7 @@ ITT_EXTERN_C int _N_(init_ittlib)(const char* lib_name, __itt_group_id init_grou
                         __itt_free_allocated_resources();
                         __itt_nullify_all_pointers();
 
-                        __itt_report_error(__itt_error_no_module, lib_name,
+                        __itt_report_error(__itt_error_no_module, (lib_name == NULL) ? ittnotify_lib_name : lib_name,
 #if ITT_PLATFORM==ITT_PLATFORM_WIN
                             __itt_system_error()
 #else  /* ITT_PLATFORM==ITT_PLATFORM_WIN */
