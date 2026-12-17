@@ -106,8 +106,18 @@ static const char* ittnotify_lib_name = "libittnotify.dylib";
 }
 
 /* Lock-free readers pair with release stores made after the published data is written
- * (the mutex, or state and all pointers). Without a known primitive, readers keep locking. */
-#if defined(__ATOMIC_ACQUIRE)
+ * (the mutex, or state and all pointers). Without a known primitive, readers keep locking.
+ * Acquire and release are for the volatile long flags only. */
+#if defined(__ATOMIC_ACQUIRE) && \
+    defined(__GCC_ATOMIC_CHAR_LOCK_FREE) && defined(__GCC_ATOMIC_INT_LOCK_FREE) && \
+    defined(__GCC_ATOMIC_LONG_LOCK_FREE) && defined(__GCC_ATOMIC_POINTER_LOCK_FREE)
+#define ITT_ATOMIC_BUILTINS (__GCC_ATOMIC_CHAR_LOCK_FREE == 2 && __GCC_ATOMIC_INT_LOCK_FREE == 2 && \
+                             __GCC_ATOMIC_LONG_LOCK_FREE == 2 && __GCC_ATOMIC_POINTER_LOCK_FREE == 2)
+#else
+#define ITT_ATOMIC_BUILTINS 0
+#endif
+
+#if ITT_ATOMIC_BUILTINS
 #define ITT_LOCK_FREE_READS 1
 #define __itt_load_acquire(x)     __atomic_load_n(&(x), __ATOMIC_ACQUIRE)
 #define __itt_load_relaxed(x)     __atomic_load_n(&(x), __ATOMIC_RELAXED)
