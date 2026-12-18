@@ -615,13 +615,15 @@ static void* __itt_index_find(__itt_index* ix, void* head, const void* name, con
     void* prev = NULL;
     unsigned int hash;
     size_t i, mask;
+    /* Without the mutex a racing grow would free a table in use, so the lists are scanned as before. */
+    int use_index = PTHREAD_SYMBOLS && !ix->failed;
 
     key.name = name;
     key.domain = domain;
     key.object = object;
     key.type = type;
 
-    if (!ix->failed)
+    if (use_index)
     {
         if (head != ix->head)
         {
@@ -634,12 +636,13 @@ static void* __itt_index_find(__itt_index* ix, void* head, const void* name, con
             {
                 __itt_index_reset(ix);
                 ix->failed = 1;
+                use_index = 0;
                 break;
             }
             ix->last = node;
         }
     }
-    if (!ix->failed)
+    if (use_index)
     {
         *tail = ix->last;
         if (ix->capacity == 0)
@@ -1708,6 +1711,8 @@ ITT_EXTERN_C void _N_(fini_ittlib)(void)
                 }
 
                 __itt_nullify_all_pointers();
+                /* The collector had access to the lists, so the index is rebuilt from them. */
+                __itt_index_free_all();
 
  /* TODO: !!! not safe !!! don't support unload so far.
   *             if (_N_(_ittapi_global).lib != NULL)
