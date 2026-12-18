@@ -27,7 +27,6 @@ option(ITT_API_FORTRAN_SUPPORT "fortran support" OFF)
 option(ITT_API_CPP_SUPPORT "C++ wrapper support" OFF)
 option(ITT_API_REFERENCE_COLLECTOR "Build reference collector shared library" OFF)
 option(ITT_API_INSTALL "Enable ITT API installation rules" ON)
-option(ITT_API_STATIC_TESTS "Build ITT API static part tests" OFF)
 
 if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "^(Apple)?Clang$")
     # override default -O3
@@ -150,11 +149,6 @@ target_include_directories(jitprofiling
     PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     PRIVATE src/ittnotify
 )
-
-if(ITT_API_STATIC_TESTS)
-    enable_testing()
-    add_subdirectory(src/ittnotify/tests)
-endif()
 
 # C++ wrapper
 if(ITT_API_CPP_SUPPORT)
